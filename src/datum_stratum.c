@@ -45,6 +45,7 @@
 #include <errno.h>
 #include <jansson.h>
 #include <inttypes.h>
+#include <math.h>
 #include <sys/resource.h>
 #include <strings.h>
 #include <curl/curl.h>
@@ -1215,6 +1216,7 @@ T_DATUM_SHARE_RESULT datum_stratum_check_share(const T_DATUM_SHARE *s, T_DATUM_S
 		return DATUM_SHARE_INVALID;
 	}
 	memcpy(o->hash, share_hash, 32);
+	memcpy(o->header, block_header, sizeof(o->header));
 	if (upk_u32le(share_hash, 28) != 0) {
 		return DATUM_SHARE_H_NOT_ZERO;
 	}
@@ -1301,6 +1303,35 @@ T_DATUM_SHARE_RESULT datum_stratum_check_share(const T_DATUM_SHARE *s, T_DATUM_S
 	}
 	
 	return DATUM_SHARE_ACCEPTED;
+}
+
+// The accepted-share line, the block line and the sampled node check. Both the SV1 and SV2
+// accept paths call this after check_share, so a share is logged the same way whichever
+// protocol carried it.
+void datum_stratum_log_accepted_share(const T_DATUM_SHARE *s, const T_DATUM_SHARE_OUTCOME *o, uint64_t vardiff) {
+	T_DATUM_STRATUM_JOB *job = s->job;
+	unsigned char header[sizeof(o->header)];
+	const int missing_zeros = (int)datum_missing_block_zero_bits(o->hash, job->block_target, o->was_block);
+	// Block difficulty on Bitcoin's difficulty-1 target (0xffff << 208), the scale this line has
+	// always used and that readers recover the block target from. It is not the scale of
+	// calc_network_difficulty_blake2b, which measures against 2^256.
+	const unsigned int nbits_exp = job->nbits_uint >> 24;
+	const uint32_t nbits_mant = job->nbits_uint & UINT32_C(0x00ffffff);
+	const long double bld = nbits_mant ? ldexpl(65535.0L, 232 - 8 * (int)nbits_exp) / nbits_mant : 0.0L;
+	const uint64_t blockdiff = (bld > 0.0L && bld < (long double)UINT64_MAX) ? (uint64_t)(bld + 0.5L) : 0;
+	
+	stratum_log_share_result(s->c, s->username, true, o->was_block ? "block" : "ok", s->job_diff, vardiff ? vardiff : s->job_diff, blockdiff, missing_zeros);
+	if (o->was_block) {
+		char hash_hex[65];
+		datum_share_hash_to_hex(hash_hex, o->hash);
+		DLOG_INFO("SHARE %s mode=block d=%" PRIu64 " => submitted", hash_hex, s->job_diff);
+	}
+	memcpy(header, o->header, sizeof(header)); // the node check takes a mutable header
+	datum_maybe_validate_share_on_node(header, s->full_cb_txn, s->full_cb_len, job, s->empty_work, s->extranonce_bin, o->hash, s->job_diff, o->was_block, missing_zeros);
+}
+
+void datum_stratum_log_rejected_share(const T_DATUM_CLIENT_DATA *c, const char *username, const char *reason) {
+	stratum_log_share_result(c, username, false, reason, 0, 0, 0, -1);
 }
 
 int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj) {
@@ -1496,19 +1527,7 @@ int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj
 	
 	// update connection and gateway-local totals
 	stratum_note_share(m, true, job_diff);
-	{
-		const int missing_zeros = (int)datum_missing_block_zero_bits(share_hash, job->block_target, was_block);
-		const uint64_t vardiff = m->current_diff ? m->current_diff : job_diff;
-		long double bld = job->nbits[0] ? calc_network_difficulty(job->nbits) : 0.0L;
-		const uint64_t blockdiff = (bld > 0.0L && bld < (long double)UINT64_MAX) ? (uint64_t)(bld + 0.5L) : 0;
-		stratum_log_share_result(c, username_s, true, was_block ? "block" : "ok", job_diff, vardiff, blockdiff, missing_zeros);
-		if (was_block) {
-			char hash_hex[65];
-			datum_share_hash_to_hex(hash_hex, share_hash);
-			DLOG_INFO("SHARE %s mode=block d=%" PRIu64 " => submitted", hash_hex, job_diff);
-		}
-		datum_maybe_validate_share_on_node(block_header, full_cb_txn, full_cb_txn_size, job, empty_work, extranonce_bin, share_hash, job_diff, was_block, missing_zeros);
-	}
+	datum_stratum_log_accepted_share(&share, &outcome, m->current_diff ? m->current_diff : job_diff);
 	
 	// update since-snap totals
 	m->share_count_since_snap++;

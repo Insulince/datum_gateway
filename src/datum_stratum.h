@@ -319,12 +319,18 @@ typedef struct {
 // was a block, and the username after any modifier (may point into username_buf)
 typedef struct {
 	unsigned char hash[32];
+	unsigned char header[80]; // the work the hash was taken over
 	bool was_block;
 	const char *username;
 	char username_buf[0x100];
 } T_DATUM_SHARE_OUTCOME;
 
 T_DATUM_SHARE_RESULT datum_stratum_check_share(const T_DATUM_SHARE *s, T_DATUM_SHARE_OUTCOME *o);
+
+// Share logging and the sampled node check, for any protocol's accept and reject paths.
+// vardiff is the miner's current difficulty, which may be above the share's job_diff.
+void datum_stratum_log_accepted_share(const T_DATUM_SHARE *s, const T_DATUM_SHARE_OUTCOME *o, uint64_t vardiff);
+void datum_stratum_log_rejected_share(const T_DATUM_CLIENT_DATA *c, const char *username, const char *reason);
 
 // Gateway-wide share totals, as the status page shows them
 void datum_stratum_count_share(bool accepted, uint64_t diff);

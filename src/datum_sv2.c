@@ -482,8 +482,9 @@ const char *datum_sv2_conn_idle(const T_DATUM_SV2_CONN *conn, uint64_t now_tsms,
 	return NULL;
 }
 
-static bool share_error(T_DATUM_SV2_CONN *conn, T_DATUM_SV2_CHANNEL *ch, uint32_t channel_id, uint32_t sequence_number, const char *code, T_DATUM_SV2_SINK *out) {
+static bool share_error(T_DATUM_SV2_CONN *conn, const T_DATUM_SV2_CTX *ctx, T_DATUM_SV2_CHANNEL *ch, uint32_t channel_id, uint32_t sequence_number, const char *code, T_DATUM_SV2_SINK *out) {
 	T_DATUM_SV2_SUBMIT_SHARES_ERROR e = { .channel_id = channel_id, .sequence_number = sequence_number };
+	datum_stratum_log_rejected_share(ctx->client, ch ? ch->user_identity.s : NULL, code);
 	if (ch) {
 		ch->shares_rejected++;
 		ch->diff_rejected += ch->diff; // the share's own difficulty may be unknown, as in SV1
@@ -556,9 +557,10 @@ static bool finish_share(T_DATUM_SV2_CONN *conn, T_DATUM_SV2_CHANNEL *ch, const 
 	const T_DATUM_SHARE_RESULT result = datum_stratum_check_share(share, &outcome);
 
 	if (result != DATUM_SHARE_ACCEPTED) {
-		return share_error(conn, ch, ch->channel_id, sequence_number, share_result_code(result), out);
+		return share_error(conn, ctx, ch, ch->channel_id, sequence_number, share_result_code(result), out);
 	}
 	datum_stratum_count_share(true, ref->diff);
+	datum_stratum_log_accepted_share(share, &outcome, ch->diff);
 	{
 		T_DATUM_SV2_SUBMIT_SHARES_SUCCESS ok = { .channel_id = ch->channel_id, .last_sequence_number = sequence_number, .new_submits_accepted_count = 1, .new_shares_sum = ref->diff };
 		SEND(conn, out, DATUM_SV2_MSG_SUBMIT_SHARES_SUCCESS, datum_sv2_encode_submit_shares_success, &ok);
@@ -586,13 +588,13 @@ static bool handle_submit_shares(T_DATUM_SV2_CONN *conn, const T_DATUM_SV2_CTX *
 	
 	if (!datum_sv2_decode_submit_shares(pl, len, extended, &m)) return false;
 	ch = find_channel(conn, m.channel_id);
-	if (!ch) return share_error(conn, NULL, m.channel_id, m.sequence_number, "invalid-channel-id", out);
+	if (!ch) return share_error(conn, ctx, NULL, m.channel_id, m.sequence_number, "invalid-channel-id", out);
 	// each channel type has its own submit message
 	const bool channel_extended = !ch->standard;
-	if (extended != channel_extended) return share_error(conn, ch, m.channel_id, m.sequence_number, "invalid-channel-id", out);
-	if (extended && m.extranonce.len != DATUM_SV2_EXTRANONCE_SIZE) return share_error(conn, ch, m.channel_id, m.sequence_number, "invalid-extranonce-size", out);
-	if ((err = share_job(ch, m.job_id, &ref, &job))) return share_error(conn, ch, m.channel_id, m.sequence_number, err, out);
-	if (!share_coinbase(ch, ref, job, &m, full_cb_txn, &cb_len, extranonce_bin)) return share_error(conn, ch, m.channel_id, m.sequence_number, "invalid-share", out);
+	if (extended != channel_extended) return share_error(conn, ctx, ch, m.channel_id, m.sequence_number, "invalid-channel-id", out);
+	if (extended && m.extranonce.len != DATUM_SV2_EXTRANONCE_SIZE) return share_error(conn, ctx, ch, m.channel_id, m.sequence_number, "invalid-extranonce-size", out);
+	if ((err = share_job(ch, m.job_id, &ref, &job))) return share_error(conn, ctx, ch, m.channel_id, m.sequence_number, err, out);
+	if (!share_coinbase(ch, ref, job, &m, full_cb_txn, &cb_len, extranonce_bin)) return share_error(conn, ctx, ch, m.channel_id, m.sequence_number, "invalid-share", out);
 	pk_u64le(nonce8, 0, m.nonce);
 	pk_u64le(ntime8, 0, m.ntime);
 	channel_target(ref->diff, target);
